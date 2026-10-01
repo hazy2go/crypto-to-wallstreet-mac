@@ -38,8 +38,9 @@ final class PriceStore: ObservableObject {
       }
       let rows = try JSONDecoder().decode([OraclePrice].self, from: data)
       // First occurrence per symbol wins (prices are consistent across chains).
+      // Skip internal hub-side "*_ASSET" symbols so they never reach the picker.
       var map: [String: Double] = [:]
-      for r in rows where map[r.symbol] == nil && r.priceUsd > 0 {
+      for r in rows where map[r.symbol] == nil && r.priceUsd > 0 && !r.symbol.hasSuffix("_ASSET") {
         map[r.symbol] = r.priceUsd
       }
       prices = map
