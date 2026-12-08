@@ -1,0 +1,193 @@
+---
+title: "VibeCode Saga: Crypto → Wall Street for macOS: every tokenized stock, every network, in your menu bar"
+sidebarTitle: "Crypto → Wall Street for macOS"
+icon: desktop
+description: "A native SwiftUI menu-bar board for all 50 tokenized stocks SODAX routes into, across 7 networks, plus a web swapper rebuilt on the SODAX HTTP API and wallet-sdk-react 2.4.0 that buys any of them from any token on any network."
+---
+
+## What it is
+
+Crypto → Wall Street started as a menu-bar widget with eight hardcoded xStocks and a web swapper that could only deliver to Solana. I rebuilt both. Now the widget discovers every tokenized stock SODAX can route into, and the swapper can buy any of them, from any token on any network, on whichever chain you want to hold it.
+
+**The Mac app (the headline).** A menu-bar panel that reads like a stock board:
+
+- **All 50 instruments, live.** Tesla, Nvidia, Apple, SPY, QQQ, gold, silver, Robinhood, Coinbase and the rest. 248 listings across Robinhood Chain, Solana, Sonic, Hedera, Stellar, XRP Ledger and Ethereum. Nothing is hardcoded. A new listing shows up on the next refresh.
+- **Filter by network, search by name.** Chips with counts (`Robinhood 47`, `Solana 11` …) and a search field that matches ticker or company.
+- **24h sparklines** for every row, from the SODAX oracle candles.
+- **A detail view** with a bigger chart and every chain the stock trades on, each with a **Buy ↗** that opens the swapper pre-filled for that chain.
+- **Pin to menu bar.** Your pinned ticker's price sits in the menu bar: `TSLA $356.39`.
+- **Convert.** Coin ⇄ stock, both directions, at oracle prices.
+
+It is still read-only and keyless. The widget makes public GET requests to `api.sodax.com` and that is all it does.
+
+**The web swapper (the companion).** [crypto-to-wallstreet.vercel.app](https://crypto-to-wallstreet.vercel.app) is where you actually buy. Pick what you pay with (any token on 23 networks), pick a stock and the chain you want it on, sign once. The stock lands in your own wallet on that chain. It runs on the SODAX HTTP API and `@sodax/wallet-sdk-react` 2.4.0, with no `@sodax/sdk` anywhere.
+
+## The design idea: let the API tell you what a stock is
+
+Version one had a list in the code: eight symbols ending in `x`. That list was wrong the day Robinhood-issued stocks started trading on five more chains, and it could never know about the next listing.
+
+The fix was to stop deciding. `/v1/swaps/tokens` already flags every tokenized stock, ETF and commodity with `isRwa`. If the API says it is a real-world asset, it goes on the board. Both the Mac app and the web app use that one rule, so they always show the same 50 instruments.
+
+The second idea is that one instrument is one row. TSLA exists as `TSLAx` on Solana and as `TSLA` on Robinhood Chain, Sonic, Hedera, Stellar and XRP Ledger. Those are six tokens, but you are buying one thing: Tesla. So both apps group listings by ticker and show the chains as a property of the row.
+
+## The SODAX pieces that carried this
+
+### 1. `isRwa` is the whole rule
+
+In the Mac app, `StockDetector` is three lines of logic and a fallback:
+
+```swift
+static func isStock(_ t: APIToken, sonicStockSymbols: Set<String>) -> Bool {
+  if let rwa = t.isRwa { return rwa }
+  if t.name.contains("xStock") { return true }
+  if t.name.contains("Robinhood Token") { return true }
+  return sonicStockSymbols.contains(t.symbol)
+}
+
+/// Normalised ticker: xStocks drop their trailing `x` so TSLAx groups with TSLA.
+static func ticker(_ t: APIToken) -> String {
+  if t.name.contains("xStock"), t.symbol.hasSuffix("x") || t.symbol.hasSuffix("X") {
+    return String(t.symbol.dropLast()).uppercased()
+  }
+  return t.symbol.uppercased()
+}
+```
+
+The fallback only runs if the app has to use the older config endpoint, which has no `isRwa` field. In practice the first line decides everything.
+
+### 2. One hub asset, one price, every chain
+
+Every spoke token on SODAX has a `hubAsset`: its representation on the Sonic hub. All six Tesla listings share the same one. The oracle publishes prices per chain and address, so a single row at chain `146` (Sonic) with that hub address prices Tesla everywhere:
+
+```swift
+func price(_ t: APIToken) -> Double? {
+  if let h = t.hubAsset?.lowercased(), let p = hubPrice[h] { return p }
+  return symPrice[t.symbol]
+}
+```
+
+That turned "price 248 listings" into "look up 50 rows". The web app does the same thing in `lib/market.ts`.
+
+### 3. Sparklines from the oracle candles
+
+`/v1/be/oracle/markets` lists the candle symbols (`TSLA`, `TSLAx`, `GLDX` …), and `/v1/be/oracle/candles?symbol=…&interval=1h&from=…&to=…` returns the series. The Mac app loads 24 hourly closes for each stock, six requests at a time, every ten minutes. The web board does the same on the server and caches the result for five minutes, so a page view never fans out 50 requests.
+
+### 4. A proxy that only buys stocks
+
+The Swaps API needs a key, and the key never leaves the server. Every swap call from the browser goes through one route, `app/api/sodax/[...path]/route.ts`. It allowlists paths, and before it forwards a quote, allowance check or intent it checks that the destination really is a stock:
+
+```ts
+const dst = DST_FIELDS[path];
+if (dst) {
+  if (!(await isStock(body[dst.chain], body[dst.token]))) {
+    return NextResponse.json({ message: 'Crypto → Wall Street only routes into tokenized stocks.' }, { status: 400 });
+  }
+}
+
+delete body.partnerFee;
+delete body.hook;
+if (FEE_PATHS.has(path)) {
+  const fee = partnerFee();
+  if (fee) body.partnerFee = fee;
+}
+```
+
+So the key can't be borrowed to run some other swap app, and the browser can't set its own fee. The partner fee (0.15%) is only added when a partner address is configured. Without one the app charges nothing.
+
+### 5. One signer for every wallet family
+
+The Swaps API returns unsigned transactions in each chain's native shape. `wallet-sdk-react` 2.4.0 hands back a provider per family. `lib/sign.ts` joins the two with one function (abridged; the EVM branch is verbatim):
+
+```ts
+export async function signAndBroadcast(family: ChainType, chainKey: string, provider: unknown, tx: BuiltTx, opts?: { gas?: bigint }) {
+  switch (family) {
+    case 'EVM': {
+      const hash = await p.sendTransaction({ from, to, value, data }, { expectedChainId: evmChainId(chainKey), ...opts });
+      const receipt = await p.waitForTransactionReceipt(hash);
+      if (receipt?.status && receipt.status !== 'success') throw new Error(`Transaction ${hash} reverted.`);
+      return hash;
+    }
+    case 'SOLANA': // signAndSendTransaction, then wait for confirmation
+    case 'SUI':    // signAndExecuteTxn
+    case 'STELLAR': case 'INJECTIVE': case 'STACKS': case 'TRON': // signAndSendTransaction
+    case 'ICON':   // sendTransaction
+    case 'NEAR':   // signAndSubmitTxn
+    case 'XRP':    // signTransaction → tx_blob, then submit
+  }
+}
+```
+
+That gives ten source families: EVM (15 chains), Solana, Sui, Stellar, ICON, Injective, NEAR, Stacks, Tron and XRP.
+
+### 6. Getting the destination ready to receive
+
+Buying a stock on XRP Ledger, Stellar or Hedera has a step EVM users never see: the account has to opt in to the token first. `/v1/swaps/allowance/check` reports exactly which step is missing, and the order ticket inserts that step before asking for the order signature (abridged from `components/Ticket.tsx`):
+
+```ts
+if (reason === 'allowance-insufficient') {
+  // approve (with a reset tx first when the token needs it)
+} else if (reason === 'xrpl-no_trustline' || reason === 'stellar-no_trustline') {
+  const { tx } = await buildTrustline(chainKey, who, tokenAddr);
+  const h = reason.startsWith('xrpl') ? await signXrpTrustSet(prov.current, tx) : await signAndBroadcast('STELLAR', chainKey, prov.current, tx);
+} else if (reason === 'hedera-not_associated') {
+  await signAndBroadcast('EVM', 'hedera', prov.current, hederaAssociateTx(who, tokenAddr), { gas: HEDERA_ASSOCIATE_GAS });
+}
+```
+
+Then the ticket checks again and carries on: build the intent, sign it, and send it to `submit-tx`.
+
+### 7. The API details that matter
+
+- Quotes are `exact_input` only.
+- `submit-tx` takes `relayData.payload`, the hex string, and not the `relayData` object. `walletAddress` is the source signer.
+- `submit-tx/status` wraps its answer in `{ success, data }`.
+- `partnerFee` is sent with each request. There is no account-level setting.
+
+## The look
+
+Both apps share one brand: newsprint and stock certificates. The panel and the site use warm paper (`#f3efe5`) with deep green-black ink, a serif for headlines (New York on the Mac, Newsreader on the web), and mono only for numbers, all tabular so price columns line up. Up is a banker's green, down is a muted rust, and SODAX orange is saved for the arrow in the wordmark and the coin behind the logo's exchange columns. The website runs a live ticker tape built from the same oracle rows as the board.
+
+## What made it easy
+
+- **The API already knows what a stock is.** `isRwa` replaced a hand-kept list, and it will cover the next 50 listings too.
+- **Hub assets.** One price per instrument instead of one per listing.
+- **Plain HTTP.** The Swift app and the Next.js app call the same endpoints. Neither needed an SDK.
+- **`allowance/check` explains itself.** It returns a machine-readable reason (`xrpl-no_trustline`, `hedera-not_associated` …) instead of a failed transaction later.
+- **wallet-sdk-react 2.4.0** gives every wallet family one connect model, so I could put 14 of them in one sheet.
+
+## Tips for builders
+
+- Group by ticker, not by token address. Users think in companies, not contracts.
+- Put your Swaps API key behind a proxy that only allows your use case. An open proxy with your key is someone else's free backend.
+- Check `allowance/check` before every order and handle trustlines and Hedera association there. Otherwise first-time buyers on those chains get a failed fill instead of a one-click setup step.
+- Build a showcase mode early. `?showcase=1` runs the real quote with a simulated wallet, which made the multi-step flow easy to design without signing anything.
+- On a Command Line Tools-only Mac, SwiftUI's `@State` macro plugin isn't available. An `ObservableObject` holding the view state works the same.
+
+## Build and distribution
+
+The Mac app builds with the Command Line Tools alone. `bundle.sh` runs a release build, writes an `Info.plist` with `LSUIElement` (no Dock icon), adds the app icon, ad-hoc signs, and zips it to `dist/CryptoWallStreet-macOS.zip`. First launch is right-click, then **Open**. Running the binary with `--snapshot out.png` renders the panel offscreen from live data, which is how the README screenshot is made.
+
+The web app is Next.js 16 on Vercel. The only secret is the Swaps API key, which is a server-side environment variable.
+
+## Stack
+
+**Mac:** Swift 5.9 · SwiftUI `MenuBarExtra` (`.window`) · `URLSession` + `JSONDecoder` · `ImageRenderer` · no third-party dependencies · SODAX endpoints: `/v1/swaps/tokens`, `/v1/intent/oracle`, `/v1/be/oracle/markets`, `/v1/be/oracle/candles`, `/v1/be/config/spoke/all-chains-configs`
+
+**Web:** Next.js 16 · React 19 · `@sodax/wallet-sdk-react` 2.4.0 · `@sodax/types` · SODAX Swaps API (`quote`, `deadline`, `allowance/check`, `approve`, `trustline/build`, `intents`, `submit-tx`, `submit-tx/status`) · `next/og` for the share image
+
+## Try it
+
+Download the Mac app: [latest release](https://github.com/hazy2go/crypto-to-wallstreet-mac/releases/latest) (`CryptoWallStreet-macOS.zip`). Unzip, drag it to `/Applications`, and right-click → **Open** the first time.
+
+Or build it:
+
+```bash
+git clone https://github.com/hazy2go/crypto-to-wallstreet-mac.git
+cd crypto-to-wallstreet-mac
+./bundle.sh
+open "dist/Crypto → Wall Street.app"
+```
+
+Repo: [github.com/hazy2go/crypto-to-wallstreet-mac](https://github.com/hazy2go/crypto-to-wallstreet-mac)
+
+The swapper: [crypto-to-wallstreet.vercel.app](https://crypto-to-wallstreet.vercel.app). Add `?showcase=1` to walk through an order with a simulated wallet.

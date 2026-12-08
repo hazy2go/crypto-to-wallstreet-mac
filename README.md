@@ -1,88 +1,65 @@
-<h1 align="center">Crypto → Wall Street</h1>
+<h1 align="center">Crypto → Wall Street for macOS</h1>
 
 <p align="center">
-  <strong>A macOS menu-bar widget for tokenized stocks.</strong><br/>
-  Live xStock prices in your menu bar · a two-way coin ⇄ stock converter · one click to the swapper.
+  <strong>Every tokenized stock SODAX can route into, in your menu bar.</strong><br/>
+  50 stocks, ETFs and commodities across 7 networks · 24h sparklines · coin ⇄ stock converter · one click to buy.
 </p>
 
 <p align="center">
-  <img alt="Powered by SODAX" src="https://img.shields.io/badge/Powered%20by-SODAX-FF9048?style=for-the-badge&labelColor=1A1312" />
-  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-FF9048?style=for-the-badge&labelColor=1A1312" />
-  <img alt="Swift" src="https://img.shields.io/badge/Swift-5.9-FF9048?style=for-the-badge&labelColor=1A1312" />
+  <img src="docs/panel.png" width="372" alt="The Crypto → Wall Street panel: a searchable board of tokenized stocks with prices, 24h change and sparklines" />
 </p>
-
----
 
 ## What it does
 
-A tiny always-available widget that lives in your menu bar:
+- **The whole board, live.** Discovers every tokenized stock, ETF and commodity from the public SODAX API: Tesla, Nvidia, Apple, SPY, QQQ, gold, silver and the rest. Nothing is hardcoded; new listings appear on the next refresh.
+- **By network.** Chips filter to Robinhood Chain, Solana, Sonic, Hedera, Stellar, XRP Ledger or Ethereum, with a count on each. Search matches ticker or company.
+- **Sparklines.** 24 hours of hourly closes from the SODAX oracle candles, green when the day is up and rust when it's down.
+- **Detail view.** Price, change, a larger chart, and every chain the stock trades on with a **Buy ↗** that opens the [web swapper](https://crypto-to-wallstreet.vercel.app) pre-filled for that chain.
+- **Pin to menu bar.** The pinned ticker's price sits in your menu bar (`TSLA $356.39`).
+- **Convert.** Any major coin ⇄ any stock, both directions, at oracle prices.
 
-- **Live prices** for the 8 xStocks — TSLA, NVDA, SPY, QQQ, MSTR, COIN, GOOGL, CRCL — plus major coins (ETH, SOL, BTC, BNB, AVAX, USDC, USDT, bnUSD).
-- **Two-way converter** — type an amount of any coin to see how many shares it buys, or hit **⇄** to flip to shares → coin. Shows both unit rates and each leg's USD price.
-- **Open swapper ↗** — launches the full [Crypto → Wall Street](#the-full-swapper) web app to actually execute the swap.
-
-Prices come straight from the public **SODAX** solver oracle (`api.sodax.com/v1/intent/oracle`) — the same feed that drives the swap engine. No API key, refreshed every 60 seconds.
+Read-only and keyless: the widget makes public GET requests to `api.sodax.com` and nothing else. Swapping happens in the web app with your own wallet.
 
 ## Install
 
-**Option A — download a build** (recommended)
+**Download:** grab `CryptoWallStreet-macOS.zip` from the latest release, unzip, drag `Crypto → Wall Street.app` to Applications. It is ad-hoc signed, so the first launch is right-click → **Open**.
 
-1. Grab `Crypto → Wall Street.app` from the [latest release](../../releases/latest).
-2. Drag it into `/Applications`.
-3. First launch: right-click → **Open** (it's ad-hoc signed, so Gatekeeper asks once).
-4. Look up at your menu bar — you'll see the live price. Click it for the panel.
-
-**Option B — build from source**
+**Build from source** (Command Line Tools are enough, no Xcode):
 
 ```bash
 git clone https://github.com/hazy2go/crypto-to-wallstreet-mac.git
 cd crypto-to-wallstreet-mac
-./bundle.sh
+./bundle.sh                       # → dist/Crypto → Wall Street.app + dist/CryptoWallStreet-macOS.zip
 open "dist/Crypto → Wall Street.app"
 ```
 
-Requires the Swift toolchain (`xcode-select --install` is enough — **full Xcode not needed**).
-During development you can also just `swift run`.
+For a quick dev loop, `swift run`. To regenerate the README screenshot from live data: `.build/debug/CryptoWallStreet --snapshot docs/panel.png`.
 
-### Launch at login
+Launch at login: System Settings → General → Login Items → add the app. It has no Dock icon; quit from the `…` menu in the panel footer.
 
-System Settings → General → **Login Items** → add `Crypto → Wall Street.app`.
-It runs as a menu-bar-only app (no Dock icon). Quit via the ⏻ button in the panel.
+## How it finds the stocks
 
-## Configure
+1. `GET /v1/swaps/tokens` lists every swappable token per chain. A token is a stock when the API marks it `isRwa`.
+2. The same instrument on different chains (`TSLAx` on Solana, `TSLA` on Robinhood Chain, Sonic, Hedera, Stellar, XRP) is grouped under one ticker. Each listing carries a `hubAsset`, its representation on the Sonic hub, so one oracle row (`/v1/intent/oracle`, chain 146) prices the instrument everywhere.
+3. `/v1/be/oracle/markets` names the candle symbol; `/v1/be/oracle/candles` returns the 24h series.
+4. Chain names come from `/v1/be/config/spoke/all-chains-configs`.
 
-Edit `Sources/CryptoWallStreet/Catalog.swift`:
+Prices refresh every 60 s, candles every 10 min, the catalog every 30 min.
 
-- `SWAPPER_URL` — point **Open swapper** at your deployed web app (defaults to `http://localhost:3210`).
-- `COINS` / `STOCKS` — add or reorder assets (the `symbol` must match the oracle's symbol).
-- `REFRESH_SECONDS` — price refresh cadence.
-
-## The full swapper
-
-This widget is the desktop companion to the **Crypto → Wall Street** web app — a one-tap
-swap UI that turns any token you hold into a tokenized stock, settled on Solana, routed by
-the SODAX solver. ("Turn your ETH into Tesla.")
-
-## Project layout
+## Layout
 
 | File | Purpose |
 | --- | --- |
-| `Catalog.swift` | asset lists, brand palette, URLs, refresh cadence |
-| `PriceStore.swift` | oracle fetch + 60 s timer + symbol→price map |
-| `ContentView.swift` | the panel: pickers, converter, price glance |
-| `App.swift` | `MenuBarExtra` scene + dynamic price label |
-| `Format.swift` | number / relative-time formatting |
-| `bundle.sh` | build + `.app` packaging + ad-hoc sign |
+| `Catalog.swift` | brand palette, API endpoints, swapper URL, refresh cadence |
+| `Models.swift` | API types, `Stock` / `Listing`, `StockDetector` |
+| `MarketStore.swift` | catalog + oracle + candle loading, grouping, pricing |
+| `ContentView.swift` | the panel: board, detail, converter, footer |
+| `Sparkline.swift` | sparkline shape and the app mark |
+| `App.swift` | `MenuBarExtra` scene, pinned-price label, `--snapshot` |
+| `bundle.sh` | release build, `.app` packaging, icon, ad-hoc sign, zip |
 
-## Notes
+Note: the panel uses `ObservableObject` state instead of `@State`, because the SwiftUI macro plugin ships with Xcode, not the Command Line Tools.
 
-- xStocks are tokenized equities that settle on Solana; this widget is **read-only** (prices
-  and conversions). All actual swapping happens in the web app with your connected wallet.
-- Prices reflect the SODAX solver oracle and may differ slightly from the exact quote you'll
-  get at swap time (fees + slippage).
+Tokenized stocks track, but are not, the underlying shares. Oracle prices can differ from the quote you get at swap time. Not investment advice.
 
----
-
-<p align="center">
-  <sub>Powered by <a href="https://sodax.com"><b>SODAX</b></a> — Swaps Without Borders.</sub>
-</p>
+<p align="center"><sub>Built on <a href="https://sodax.com"><b>SODAX</b></a>.</sub></p>

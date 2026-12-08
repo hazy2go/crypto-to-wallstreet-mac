@@ -5,7 +5,12 @@ enum Fmt {
     if v >= 1000 { return "$" + group(v, frac: 0) }
     if v >= 1 { return "$" + group(v, frac: 2) }
     if v > 0 { return "$" + trim(v, frac: 4) }
-    return "—"
+    return "--"
+  }
+
+  static func pct(_ v: Double?) -> String {
+    guard let v else { return "--" }
+    return (v >= 0 ? "+" : "") + String(format: "%.2f%%", v * 100)
   }
 
   /// Token amount: trims trailing zeros, scales precision to magnitude.
@@ -35,7 +40,7 @@ enum Fmt {
   }
 
   static func relative(_ date: Date?) -> String {
-    guard let date else { return "—" }
+    guard let date else { return "never" }
     let s = Int(Date().timeIntervalSince(date))
     if s < 5 { return "just now" }
     if s < 60 { return "\(s)s ago" }
